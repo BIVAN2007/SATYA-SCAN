@@ -26,7 +26,7 @@ from PIL import Image
 from google import genai
 from google.genai import types
 
-st.set_page_config(page_title="SATYA SCAN", page_icon="📰", layout="centered")
+st.set_page_config(page_title="Fake News Detector", page_icon="assets/SATYASCAN.png", layout="centered")
 
 
 # ---------------------------------------------------------------
@@ -1840,6 +1840,33 @@ today = datetime.now(IST)
 st.markdown(
     f'<div class="topbar"><span>{today.strftime("%A, %d %B %Y")}</span>'
     '<span>INDIA &nbsp;|&nbsp; WEST BENGAL &nbsp;|&nbsp; KOLKATA</span></div>',
+    unsafe_allow_html=True,
+)
+logo_path = "assets/SATYASCAN.png"
+
+with open(logo_path, "rb") as logo_file:
+    logo_base64 = base64.b64encode(logo_file.read()).decode()
+
+st.markdown(
+    f"""
+    <div style="
+        display:flex;
+        align-items:center;
+        justify-content:center;
+        gap:18px;
+        padding:25px 10px;
+    ">
+        <img src="data:image/png;base64,{logo_base64}"
+             style="width:85px;height:85px;object-fit:contain;">
+        <h1 style="
+            margin:0;
+            font-size:42px;
+            font-weight:900;
+            letter-spacing:2px;
+            color:#24352D;
+        ">SATYA SCAN</h1>
+    </div>
+    """,
     unsafe_allow_html=True,
 )
 
