@@ -1,0 +1,7 @@
+streamlit>=1.40
+google-genai
+requests
+trafilatura
+Pillow
+joblib
+scikit-learn
