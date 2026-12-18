@@ -19,6 +19,7 @@ from urllib.parse import urljoin, urlparse
 import joblib
 import requests
 import streamlit as st
+from supabase import create_client
 import streamlit.components.v1 as components
 import trafilatura
 from PIL import Image
@@ -1140,28 +1141,62 @@ def featured_carousel_html(items):
     )
 
 
+
+# ==========================================
+# SUPABASE ARCHIVE FUNCTIONS
+# ==========================================
+@st.cache_resource
+def get_supabase_client():
+    return create_client(
+        st.secrets["SUPABASE_URL"],
+        st.secrets["SUPABASE_SECRET_KEY"]
+    )
 def load_archive():
-    """Read saved archive entries. An absent archive is a normal empty state."""
-    archive_path = Path(__file__).with_name("archive.json")
+    """Load archive entries from Supabase."""
     try:
-        data = json.loads(archive_path.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except FileNotFoundError:
-        return []
-    except (json.JSONDecodeError, OSError):
+        supabase = get_supabase_client()
+
+        response = (
+            supabase.table("archive")
+            .select("id, date, title, verdict, url")
+            .order("created_at", desc=True)
+            .execute()
+        )
+
+        return response.data or []
+
+    except Exception as e:
+        st.error(f"Could not load archive: {e}")
         return []
 
 
 def save_archive_entry(entry):
-    """Append one user-selected story to archive.json."""
-    archive_path = Path(__file__).with_name("archive.json")
-    rows = load_archive()
-    rows.append(entry)
-    archive_path.write_text(
-        json.dumps(rows, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    return len(rows)
+    """Save an archive entry to Supabase."""
+    try:
+        supabase = get_supabase_client()
+
+        archive_data = {
+            "date": str(entry.get("date", "")),
+            "title": str(entry.get("title", "")).strip(),
+            "verdict": str(entry.get("verdict", "")).strip(),
+            "url": str(entry.get("url", "")).strip(),
+        }
+
+        if not archive_data["title"]:
+            st.error("Please enter an archive title.")
+            return False
+
+        response = (
+            supabase.table("archive")
+            .insert(archive_data)
+            .execute()
+        )
+
+        return True
+
+    except Exception as e:
+        st.error(f"Could not save archive entry: {e}")
+        return False
 
 
 def archive_html(rows):
