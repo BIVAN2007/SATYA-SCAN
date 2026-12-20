@@ -729,7 +729,7 @@ CREDIT_NAME = "ATRY ACHARYA"      # replace with the person you want to credit
 CREDIT_NOTE = "With appreciation for the support and contribution."
 INSTAGRAM_URL = "https://www.instagram.com/_._bivan_._/"
 FACEBOOK_URL = "https://www.facebook.com/share/1CYzGAKfse/"
-LINKEDIN_URL = "https://www.linkedin.com/in/YOUR-PROFILE/"   # <-- put your real LinkedIn link here
+LINKEDIN_URL = "www.linkedin.com/in/bivan-kolay-87623a404"   # <-- put your real LinkedIn link here
 CONTACT_EMAIL = "boovan0307@gmail.com"   # <-- put your real contact email here
 IST = timezone(timedelta(hours=5, minutes=30))
 esc = html.escape
@@ -1112,11 +1112,133 @@ def trend_score(item, pool):
     return score
 
 
-def news_sections():
-    """Split one pool of fresh photo stories into three DIFFERENT sections:
-    Top stories = the very newest, Today's News = the next newest from the last
-    2 days, Trending = other stories of the week that many outlets are covering."""
-    pool = photo_news(7, 60)
+# ---------------------------------------------------------------
+# VISITOR PLACE AND LOCAL NEWS
+# ---------------------------------------------------------------
+try:
+    from googlenewsdecoder import gnewsdecoder
+except Exception:          # package not installed: local photos are then skipped
+    gnewsdecoder = None
+
+DEFAULT_PLACE = {"city": "Kolkata", "region": "West Bengal", "country": "India", "source": "default"}
+
+
+def visitor_ip():
+    """The visitor's public IP as passed on by the hosting proxy (empty if unknown)."""
+    try:
+        raw = st.context.headers.get("X-Forwarded-For") or ""
+        ip = raw.split(",")[0].strip()
+        if ip and ipaddress.ip_address(ip).is_global:
+            return ip
+    except Exception:
+        pass
+    return ""
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def lookup_place(ip):
+    try:
+        r = requests.get(f"https://ipwho.is/{ip}", timeout=6)
+        d = r.json()
+        if d.get("success") is False or not d.get("city"):
+            return None
+        return {"city": str(d.get("city", ""))[:60], "region": str(d.get("region", ""))[:60],
+                "country": str(d.get("country", ""))[:60]}
+    except Exception:
+        return None
+
+
+def current_place():
+    """Typed place first, then the place guessed from the visitor's IP, then Kolkata."""
+    manual = str(st.session_state.get("place_text", "") or "")
+    manual = re.sub(r"[^\w .,'-]", "", manual, flags=re.UNICODE).strip()[:60]
+    if manual:
+        return {"city": manual, "region": "", "country": "", "source": "manual"}
+    ip = visitor_ip()
+    if ip:
+        found = lookup_place(ip)
+        if found:
+            return {**found, "source": "auto"}
+    return dict(DEFAULT_PLACE)
+
+
+def resolve_publisher_url(url):
+    """Google News links are redirect pages; turn them into the real article link."""
+    if "news.google." not in urlparse(url).netloc.lower():
+        return url
+    if gnewsdecoder is None:
+        return ""
+    try:
+        result = gnewsdecoder(url)
+        if result.get("status") and result.get("decoded_url"):
+            return result["decoded_url"]
+    except Exception:
+        pass
+    return ""
+
+
+@st.cache_data(ttl=900, show_spinner=False)          # refreshes every 15 minutes
+def local_news(query, limit=14):
+    """Latest stories that mention a city, town or state, with real photos only."""
+    if not query:
+        return []
+    items = rss(
+        "https://news.google.com/rss/search",
+        {"q": f'"{query}" when:3d', "hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
+        limit + 8,
+    )
+    items.sort(key=item_ts, reverse=True)
+    items = items[:limit]
+
+    def resolve(item):
+        item["url"] = resolve_publisher_url(item.get("url", ""))
+        return item
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        items = list(executor.map(resolve, items))
+    items = [it for it in items if it.get("url")]
+    with_photos = add_article_images(items, max_images=limit)
+    with_photos.sort(key=item_ts, reverse=True)
+    return with_photos
+
+
+STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "after", "over", "into",
+    "says", "said", "will", "have", "has", "about", "amid", "more", "than", "what",
+    "when", "where", "their", "your", "they", "been", "were", "also", "news", "live",
+    "india", "indian", "new", "how", "why", "who", "its", "are", "was", "not", "but",
+}
+
+
+def title_words(title):
+    words = re.findall(r"[a-z0-9]+", (title or "").lower())
+    return {w for w in words if len(w) > 3 and w not in STOPWORDS}
+
+
+def trend_score(item, pool):
+    """A story is 'trending' when several other stories cover the same topic."""
+    mine = title_words(item.get("title", ""))
+    if len(mine) < 2:
+        return 0
+    score = 0
+    for other in pool:
+        if other.get("url") == item.get("url"):
+            continue
+        if len(mine & title_words(other.get("title", ""))) >= 2:
+            score += 1
+    return score
+
+
+def news_sections(place):
+    """Order: the visitor's city first, then their state, then India and the world.
+    Top stories = first 8, Today's News = next ones from the last 2 days,
+    Trending = the rest of the week that many outlets are covering."""
+    base = photo_news(7, 60)
+    city = place.get("city", "")
+    region = place.get("region", "")
+    city_items = local_news(city) if city else []
+    region_items = local_news(region) if region and region.lower() != city.lower() else []
+    pool = merge_news_items(city_items, region_items, base, limit=200)
     if not pool:
         photo_news.clear()                         # never keep an empty result
         return [], [], []
@@ -1127,14 +1249,13 @@ def news_sections():
     two_days_ago = datetime.now(timezone.utc).timestamp() - 2 * 86400
     todays = [it for it in pool
               if it.get("url") not in used and item_ts(it) >= two_days_ago][:8]
-    if len(todays) < 4:                            # quiet news day: use next newest
+    if len(todays) < 4:                            # quiet news day: use next in line
         todays = [it for it in pool if it.get("url") not in used][:8]
     used |= {it.get("url") for it in todays}
 
     rest = [it for it in pool if it.get("url") not in used]
     ranked = sorted(rest, key=lambda it: (trend_score(it, pool), item_ts(it)), reverse=True)
-    trending = ranked[:12]
-    return top, todays, trending
+    return top, todays, ranked[:12]
 
 
 def cards_html(items):
@@ -1157,7 +1278,7 @@ def cards_html(items):
     return out + "</div>"
 
 
-def featured_carousel_html(items):
+def featured_carousel_html(items, subtitle="Latest headlines, newest first."):
     """Horizontal, photo-led top-stories rail shown above the navigation tabs."""
     cards = []
     for item in items:
@@ -1177,7 +1298,7 @@ def featured_carousel_html(items):
     return (
         '<section class="featured-section">'
         '<div class="featured-heading"><div><div class="featured-kicker">TRUTH · CHECK · SHARE</div>'
-        '<h1>Top stories</h1><p>Latest headlines, newest first.</p></div>'
+        '<h1>Top stories</h1><p>' + esc(subtitle) + '</p></div>'
         '<div class="featured-scroll-note">SCROLL TO EXPLORE &nbsp; →</div></div>'
         f'<div class="featured-track">{"".join(cards)}</div></section>'
     )
@@ -1887,6 +2008,8 @@ Google's Gemini AI service. Search words taken from your text are sent to Google
 if enabled, the Google Fact Check service. These services have their own privacy policies.
 The *Search* tab sends your search words to the same services.
 
+**Your approximate location.** To show news from your area first, our server looks up your approximate city from your internet (IP) address using a free location service (ipwho.is). The city name is then used as a search word on Google News. The result is kept only temporarily in the app's memory to make the page faster. It is a rough guess and is not saved in any database. You can type a different city in the "change location" box instead.
+
 **What we store.** SATYA SCAN does not have user accounts and does not save the text,
 screenshots, links or recordings you submit. The Archive stores only stories that the
 founder adds by hand. Our hosting provider may keep ordinary technical logs, such as
@@ -1934,9 +2057,14 @@ To report a mistake, a copyright concern, or to ask about your data, write to
 
 st.markdown(STYLE, unsafe_allow_html=True)
 today = datetime.now(IST)
+place = current_place()
+place_label = place["city"]
+loc_text = " &nbsp;|&nbsp; ".join(
+    esc(part.upper()) for part in (place.get("country"), place.get("region"), place.get("city")) if part
+)
 st.markdown(
     f'<div class="topbar"><span>{today.strftime("%A, %d %B %Y")}</span>'
-    '<span>INDIA &nbsp;|&nbsp; WEST BENGAL &nbsp;|&nbsp; KOLKATA</span></div>',
+    f'<span class="topbar-loc">{loc_text}</span></div>',
     unsafe_allow_html=True,
 )
 logo_path = "assets/SATYASCAN.png"
@@ -1968,16 +2096,27 @@ st.markdown(
 )
 
 # The top banner is a horizontally scrollable, photo-led live news rail.
+with st.expander(f"📍 News for {place_label} · change location"):
+    st.text_input(
+        "Your city or town",
+        key="place_text",
+        placeholder="e.g. Krishnanagar, Hasnabad, Ashoknagar, Guwahati, Mumbai",
+    )
+    st.caption("We show news from your place first, then your state, then India and the world. "
+               "Clear the box to go back to automatic detection.")
 with st.spinner("Loading the latest top stories..."):
-    top_items, todays_items, trending_items = news_sections()
-st.markdown(featured_carousel_html(top_items), unsafe_allow_html=True)
+    top_items, todays_items, trending_items = news_sections(place)
+st.markdown(
+    featured_carousel_html(top_items, f"Near {place_label} first, then India and the world."),
+    unsafe_allow_html=True,
+)
 
 t_home, t_trend, t_arch, t_search, t_verify, t_dev, t_priv = st.tabs(
     ["Home", "Trending", "Archive", "Search", "Verify News", "Developer", "Privacy & Terms"]
 )
 
 with t_home:
-    st.markdown(f'<div class="sec">Today’s News</div><div class="kk">{today.strftime("%d %B %Y")} · refreshes every 15 minutes</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="sec">Today’s News</div><div class="kk">{today.strftime("%d %B %Y")} · {esc(place_label)} first, refreshes every 15 minutes</div>', unsafe_allow_html=True)
     items = todays_items
     if items:
         st.markdown(cards_html(items), unsafe_allow_html=True)

@@ -77,3 +77,4 @@ urllib3==2.8.1
 uvicorn==0.58.0
 websockets==15.0.1
 yarl==1.25.1
+googlenewsdecoder
