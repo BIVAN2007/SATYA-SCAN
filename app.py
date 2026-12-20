@@ -729,7 +729,8 @@ CREDIT_NAME = "ATRY ACHARYA"      # replace with the person you want to credit
 CREDIT_NOTE = "With appreciation for the support and contribution."
 INSTAGRAM_URL = "https://www.instagram.com/_._bivan_._/"
 FACEBOOK_URL = "https://www.facebook.com/share/1CYzGAKfse/"
-LINKEDIN_URL = "https://www.linkedin.com/in/YOUR-PROFILE/"   # <-- put your real LinkedIn link here
+LINKEDIN_URL = "https://www.linkedin.com/in/bivan-kolay-87623a404"
+   # <-- put your real LinkedIn link here
 IST = timezone(timedelta(hours=5, minutes=30))
 esc = html.escape
 
