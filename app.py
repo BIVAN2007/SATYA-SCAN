@@ -729,8 +729,7 @@ CREDIT_NAME = "ATRY ACHARYA"      # replace with the person you want to credit
 CREDIT_NOTE = "With appreciation for the support and contribution."
 INSTAGRAM_URL = "https://www.instagram.com/_._bivan_._/"
 FACEBOOK_URL = "https://www.facebook.com/share/1CYzGAKfse/"
-LINKEDIN_URL = "https://www.linkedin.com/in/bivan-kolay-87623a404"
-   # <-- put your real LinkedIn link here
+LINKEDIN_URL = "https://www.linkedin.com/in/bivan-kolay-87623a404"  # <-- put your real LinkedIn link here
 IST = timezone(timedelta(hours=5, minutes=30))
 esc = html.escape
 
@@ -1057,7 +1056,7 @@ def enrich_one_article_image(item):
     return item
 
 
-def add_article_images(items, max_images=40):
+def add_article_images(items, max_images=70):
     """Keep ONLY stories that have a real photo."""
     to_process = items[:max_images]
     with ThreadPoolExecutor(max_workers=8) as executor:
@@ -1080,21 +1079,61 @@ def photo_news(days, limit):
     fresh = [it for it in merged if item_ts(it) >= cutoff]
     fresh.sort(key=item_ts, reverse=True)          # newest first
 
-    with_photos = add_article_images(fresh, max_images=40)
+    with_photos = add_article_images(fresh, max_images=70)
     with_photos.sort(key=item_ts, reverse=True)
     return with_photos[:limit]
 
 
-def top_news():
-    items = photo_news(2, 16)
-    if not items:
+STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "after", "over", "into",
+    "says", "said", "will", "have", "has", "about", "amid", "more", "than", "what",
+    "when", "where", "their", "your", "they", "been", "were", "also", "news", "live",
+    "india", "indian", "new", "how", "why", "who", "its", "are", "was", "not", "but",
+}
+
+
+def title_words(title):
+    words = re.findall(r"[a-z0-9]+", (title or "").lower())
+    return {w for w in words if len(w) > 3 and w not in STOPWORDS}
+
+
+def trend_score(item, pool):
+    """A story is 'trending' when several other stories cover the same topic."""
+    mine = title_words(item.get("title", ""))
+    if len(mine) < 2:
+        return 0
+    score = 0
+    for other in pool:
+        if other.get("url") == item.get("url"):
+            continue
+        if len(mine & title_words(other.get("title", ""))) >= 2:
+            score += 1
+    return score
+
+
+def news_sections():
+    """Split one pool of fresh photo stories into three DIFFERENT sections:
+    Top stories = the very newest, Today's News = the next newest from the last
+    2 days, Trending = other stories of the week that many outlets are covering."""
+    pool = photo_news(7, 60)
+    if not pool:
         photo_news.clear()                         # never keep an empty result
-        items = photo_news(7, 16)
-    return items
+        return [], [], []
 
+    top = pool[:8]
+    used = {it.get("url") for it in top}
 
-def trending_news():
-    return photo_news(7, 14)
+    two_days_ago = datetime.now(timezone.utc).timestamp() - 2 * 86400
+    todays = [it for it in pool
+              if it.get("url") not in used and item_ts(it) >= two_days_ago][:8]
+    if len(todays) < 4:                            # quiet news day: use next newest
+        todays = [it for it in pool if it.get("url") not in used][:8]
+    used |= {it.get("url") for it in todays}
+
+    rest = [it for it in pool if it.get("url") not in used]
+    ranked = sorted(rest, key=lambda it: (trend_score(it, pool), item_ts(it)), reverse=True)
+    trending = ranked[:12]
+    return top, todays, trending
 
 
 def cards_html(items):
@@ -1869,8 +1908,8 @@ st.markdown(
 
 # The top banner is a horizontally scrollable, photo-led live news rail.
 with st.spinner("Loading the latest top stories..."):
-    home_news = top_news()
-st.markdown(featured_carousel_html(home_news[:10]), unsafe_allow_html=True)
+    top_items, todays_items, trending_items = news_sections()
+st.markdown(featured_carousel_html(top_items), unsafe_allow_html=True)
 
 t_home, t_trend, t_arch, t_search, t_verify, t_dev = st.tabs(
     ["Home", "Trending", "Archive", "Search", "Verify News", "Developer"]
@@ -1878,15 +1917,15 @@ t_home, t_trend, t_arch, t_search, t_verify, t_dev = st.tabs(
 
 with t_home:
     st.markdown(f'<div class="sec">Today’s News</div><div class="kk">{today.strftime("%d %B %Y")} · refreshes every 15 minutes</div>', unsafe_allow_html=True)
-    items = home_news
+    items = todays_items
     if items:
-        st.markdown(cards_html(items[:8]), unsafe_allow_html=True)
+        st.markdown(cards_html(items), unsafe_allow_html=True)
     else:
         st.info("Couldn't load today's news right now. Please refresh in a minute.")
 
 with t_trend:
     st.markdown('<div class="sec">Trending</div><div class="kk">Top stories from the past week</div>', unsafe_allow_html=True)
-    items = trending_news()
+    items = trending_items
     if items:
         st.markdown(cards_html(items), unsafe_allow_html=True)
     else:
