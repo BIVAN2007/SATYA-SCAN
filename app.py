@@ -729,8 +729,8 @@ CREDIT_NAME = "ATRY ACHARYA"      # replace with the person you want to credit
 CREDIT_NOTE = "With appreciation for the support and contribution."
 INSTAGRAM_URL = "https://www.instagram.com/_._bivan_._/"
 FACEBOOK_URL = "https://www.facebook.com/share/1CYzGAKfse/"
+LINKEDIN_URL = "https://www.linkedin.com/in/YOUR-PROFILE/"   # <-- put your real LinkedIn link here
 IST = timezone(timedelta(hours=5, minutes=30))
-GRADS = ["#596235,#2F3020", "#D96846,#B95638", "#CDCBD6,#596235", "#2F3020,#596235"]
 esc = html.escape
 
 
@@ -946,6 +946,9 @@ def fetch_image_data_uri(image_url, article_url=""):
 
         with Image.open(io.BytesIO(raw)) as source:
             source.load()
+            # Skip tiny images such as tracking pixels, icons and logos.
+            if source.width < 300 or source.height < 150:
+                return ""
             image = source.convert("RGB")
             image.thumbnail((1200, 800))
             output = io.BytesIO()
@@ -954,33 +957,6 @@ def fetch_image_data_uri(image_url, article_url=""):
         return f"data:image/jpeg;base64,{encoded}"
     except Exception:
         return ""
-
-
-def enrich_one_article_image(item):
-    """Get one story image, preferring feed metadata and then publisher metadata."""
-    image_url = item.get("image_url", "") or fetch_article_image(item.get("url", ""))
-    item["image_url"] = image_url
-    item["image_data"] = fetch_image_data_uri(image_url, item.get("url", "")) if image_url else ""
-    item["image_src"] = item["image_data"] or image_url
-    return item
-
-
-def add_article_images(items, max_images=14):
-    """Load article photos in parallel and inline them to avoid browser hotlink failures."""
-    if not items:
-        return items
-    to_process = items[:max_images]
-    with ThreadPoolExecutor(max_workers=6) as executor:
-        futures = {executor.submit(enrich_one_article_image, item): item for item in to_process}
-        for future in as_completed(futures):
-            item = futures[future]
-            try:
-                future.result()
-            except Exception:
-                item["image_src"] = item.get("image_url", "")
-                item["image_data"] = ""
-    # Stories with real photos appear first; stories without a supplied photo follow.
-    return sorted(items, key=lambda item: bool(item.get("image_src")), reverse=True)
 
 
 def rss(url, params, limit=12):
@@ -1031,115 +1007,139 @@ def merge_news_items(*groups, limit=20):
     return merged
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+# ---------------------------------------------------------------
+# LIVE NEWS WITH PHOTOS (refreshes every 15 minutes, newest first)
+# ---------------------------------------------------------------
+# These are publisher feeds, so the article links are real article pages
+# and photos can be found. Google News links are redirect pages and do
+# not give usable photos, so they are not used for the news cards.
+PHOTO_FEEDS = [
+    ("https://feeds.bbci.co.uk/news/world/asia/india/rss.xml", {}, 12),
+    ("https://feeds.bbci.co.uk/news/rss.xml", {}, 10),
+    ("https://www.thehindu.com/feeder/default.rss", {}, 12),
+    ("https://indianexpress.com/feed/", {}, 12),
+    ("https://www.theguardian.com/world/india/rss", {}, 8),
+    ("https://www.hindustantimes.com/feeds/rss/india-news/rssfeed.xml", {}, 12),
+    ("https://feeds.feedburner.com/ndtvnews-top-stories", {}, 12),
+    ("https://timesofindia.indiatimes.com/rssfeedstopstories.cms", {}, 12),
+]
+
+
+def item_ts(item):
+    """Publication time as a number, so stories can be sorted newest first."""
+    try:
+        d = parsedate_to_datetime(item.get("date", ""))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d.timestamp()
+    except Exception:
+        return 0
+
+
+def looks_bad_image(url):
+    u = (url or "").lower()
+    return (not u) or any(w in u for w in (
+        "logo", "favicon", "placeholder", "default", "googleusercontent",
+        "news.google", "gstatic", "sprite", "blank"))
+
+
+def enrich_one_article_image(item):
+    url = item.get("url", "")
+    image_url = item.get("image_url", "")
+    if not image_url and "news.google." not in urlparse(url).netloc.lower():
+        image_url = fetch_article_image(url)
+    if looks_bad_image(image_url):
+        image_url = ""
+    data = fetch_image_data_uri(image_url, url) if image_url else ""
+    item["image_data"] = data
+    item["image_src"] = data          # only verified, downloaded photos are used
+    return item
+
+
+def add_article_images(items, max_images=40):
+    """Keep ONLY stories that have a real photo."""
+    to_process = items[:max_images]
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [executor.submit(enrich_one_article_image, it) for it in to_process]
+        for f in as_completed(futures):
+            try:
+                f.result()
+            except Exception:
+                pass
+    return [it for it in to_process if it.get("image_src")]
+
+
+@st.cache_data(ttl=900, show_spinner=False)      # refreshes every 15 minutes
+def photo_news(days, limit):
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        groups = list(executor.map(lambda f: rss(*f), PHOTO_FEEDS))
+    merged = merge_news_items(*groups, limit=200)
+
+    cutoff = datetime.now(timezone.utc).timestamp() - days * 86400
+    fresh = [it for it in merged if item_ts(it) >= cutoff]
+    fresh.sort(key=item_ts, reverse=True)          # newest first
+
+    with_photos = add_article_images(fresh, max_images=40)
+    with_photos.sort(key=item_ts, reverse=True)
+    return with_photos[:limit]
+
+
 def top_news():
-    # Google News gives broad, frequently updated coverage. BBC feeds supplement
-    # it with Media RSS thumbnails so the photo rail is not just publisher labels.
-    google_items = rss(
-        "https://news.google.com/rss",
-        {"hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
-        12,
-    )
-    bbc_india = rss("https://feeds.bbci.co.uk/news/world/asia/india/rss.xml", {}, 8)
-    bbc_world = rss("https://feeds.bbci.co.uk/news/rss.xml", {}, 6)
-    hindu_items = rss("https://www.thehindu.com/feeder/default.rss", {}, 6)
-    indian_express = rss("https://indianexpress.com/feed/", {}, 6)
-    guardian_india = rss("https://www.theguardian.com/world/india/rss", {}, 5)
-    merged = merge_news_items(
-        google_items, bbc_india, bbc_world, hindu_items,
-        indian_express, guardian_india, limit=32
-    )
-    # Prefer feed items that already supply real photo metadata, then resolve
-    # publisher-page images for the remaining headlines.
-    merged.sort(key=lambda item: bool(item.get("image_url")), reverse=True)
-    enriched = add_article_images(merged, max_images=24)
-    return enriched[:16]
+    items = photo_news(2, 16)
+    if not items:
+        photo_news.clear()                         # never keep an empty result
+        items = photo_news(7, 16)
+    return items
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
 def trending_news():
-    google_items = rss(
-        "https://news.google.com/rss/search",
-        {"q": "India when:90d", "hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
-        9,
-    )
-    bbc_india = rss("https://feeds.bbci.co.uk/news/world/asia/india/rss.xml", {}, 7)
-    hindu_items = rss("https://www.thehindu.com/feeder/default.rss", {}, 5)
-    indian_express = rss("https://indianexpress.com/feed/", {}, 5)
-    guardian_india = rss("https://www.theguardian.com/world/india/rss", {}, 5)
-    merged = merge_news_items(
-        google_items, bbc_india, hindu_items, indian_express, guardian_india, limit=24
-    )
-    merged.sort(key=lambda item: bool(item.get("image_url")), reverse=True)
-    return add_article_images(merged, max_images=20)[:14]
+    return photo_news(7, 14)
 
 
 def cards_html(items):
+    """News cards: photo first, then headline and time. No outlet name, no placeholder."""
     out = '<div class="grid">'
-    for i, n in enumerate(items):
+    for n in items:
         url = n.get("url", "")
         if not url.startswith(("http://", "https://")):
             continue
-        meta = f'rated “{esc(n["rating"])}”' if n.get("rating") else esc(fmt_when(n.get("date", "")))
-        image_url = n.get("image_src") or n.get("image_data") or n.get("image_url", "")
-        if image_url:
-            media = (
-                f'<div class="nimage"><img src="{esc(image_url, quote=True)}" '
-                f'alt="{esc(n.get("title", "News photo"), quote=True)}" loading="lazy"></div>'
-            )
-        else:
-            media = (
-                f'<div class="nimage nimage-placeholder" style="background:linear-gradient(135deg,{GRADS[i % 4]})">'
-                f'<span>PHOTO UNAVAILABLE</span></div>'
-            )
+        meta = (f'rated “{esc(n["rating"])}”' if n.get("rating")
+                else esc(fmt_when(n.get("date", ""))))
+        img = n.get("image_src", "")
+        media = (f'<div class="nimage"><img src="{esc(img, quote=True)}" '
+                 f'alt="" loading="lazy"></div>') if img else ""
         out += (
             f'<a class="ncard" href="{esc(url, quote=True)}" target="_blank" rel="noopener">'
-            f'{media}<div class="nbody"><div class="nsource">{esc(n.get("outlet", "News"))}</div>'
-            f'<b>{esc(n.get("title", "")[:150])}</b><div class="nmeta">{meta}</div></div></a>'
+            f'{media}<div class="nbody"><b>{esc(n.get("title", "")[:150])}</b>'
+            f'<div class="nmeta">{meta}</div></div></a>'
         )
     return out + "</div>"
 
 
 def featured_carousel_html(items):
-    """Horizontal, image-led top-stories rail shown above the navigation tabs."""
+    """Horizontal, photo-led top-stories rail shown above the navigation tabs."""
     cards = []
-    for i, item in enumerate(items):
-        url = item.get("url", "")
-        if not url.startswith(("http://", "https://")):
+    for item in items:
+        url, img = item.get("url", ""), item.get("image_src", "")
+        if not img or not url.startswith(("http://", "https://")):
             continue
-        image_url = item.get("image_src") or item.get("image_data") or item.get("image_url", "")
-        if image_url:
-            image = (
-                f'<img src="{esc(image_url, quote=True)}" '
-                f'alt="{esc(item.get("title", "News story"), quote=True)}" loading="lazy">'
-            )
-        else:
-            image = (
-                f'<div class="feature-placeholder" style="background:linear-gradient(135deg,{GRADS[i % 4]})">'
-                f'<span>PHOTO UNAVAILABLE</span></div>'
-            )
-        date_text = esc(fmt_when(item.get("date", "")))
         cards.append(
             f'<a class="feature-card" href="{esc(url, quote=True)}" target="_blank" rel="noopener">'
-            f'<div class="feature-media">{image}<span class="feature-open">↗</span></div>'
-            f'<div class="feature-copy"><div class="feature-outlet">{esc(item.get("outlet", "News"))}</div>'
-            f'<div class="feature-title">{esc(item.get("title", "")[:145])}</div>'
-            f'<div class="feature-date">{date_text}</div></div></a>'
+            f'<div class="feature-media"><img src="{esc(img, quote=True)}" alt="" loading="lazy">'
+            f'<span class="feature-open">↗</span></div>'
+            f'<div class="feature-copy"><div class="feature-title">{esc(item.get("title", "")[:145])}</div>'
+            f'<div class="feature-date">{esc(fmt_when(item.get("date", "")))}</div></div></a>'
         )
     if not cards:
-        return (
-            '<div class="featured-empty"><b>Top stories</b>'
-            '<span>Live news cards will appear here when the news feed is available.</span></div>'
-        )
+        return ('<div class="featured-empty"><b>Top stories</b>'
+                '<span>Loading the latest stories… please refresh in a minute.</span></div>')
     return (
         '<section class="featured-section">'
         '<div class="featured-heading"><div><div class="featured-kicker">TRUTH · CHECK · SHARE</div>'
-        '<h1>Top stories</h1><p>Latest headlines, with photos where publishers provide them.</p></div>'
+        '<h1>Top stories</h1><p>Latest headlines, newest first.</p></div>'
         '<div class="featured-scroll-note">SCROLL TO EXPLORE &nbsp; →</div></div>'
-        f'<div class="featured-track">{"".join(cards)}</div>'
-        '</section>'
+        f'<div class="featured-track">{"".join(cards)}</div></section>'
     )
-
 
 
 # ==========================================
@@ -1381,10 +1381,8 @@ div[data-testid="stFileUploader"] section:hover{
 .feature-card:hover{transform:translateY(-3px);box-shadow:0 10px 22px rgba(47,48,32,.14)}
 .feature-media{height:172px;position:relative;overflow:hidden;background:var(--lavender)}
 .feature-media img{display:block;width:100%;height:100%;object-fit:cover}
-.feature-placeholder{height:100%;display:flex;align-items:center;justify-content:center;color:#fff;font:800 1rem 'Inter',sans-serif;letter-spacing:.12em;text-transform:uppercase}
 .feature-open{position:absolute;right:11px;top:11px;width:30px;height:30px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(47,48,32,.82);color:#fff;font-size:1rem}
-.feature-copy{padding:13px 15px 15px;min-height:132px;display:flex;flex-direction:column}
-.feature-outlet{font:800 .69rem 'Inter',sans-serif;letter-spacing:.09em;text-transform:uppercase;color:var(--coral);margin-bottom:7px}
+.feature-copy{padding:13px 15px 15px;min-height:110px;display:flex;flex-direction:column}
 .feature-title{font:700 .96rem 'Inter',sans-serif;line-height:1.42;color:var(--dark);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .feature-date{font:500 .72rem 'Inter',sans-serif;color:var(--muted);margin-top:auto;padding-top:10px}
 .featured-empty{padding:1.6rem;border:1px solid var(--lavender);border-radius:18px;background:#fff;display:flex;flex-direction:column;gap:.3rem;color:var(--dark)}
@@ -1394,8 +1392,6 @@ div[data-testid="stFileUploader"] section:hover{
 .credit-note{font:500 .82rem 'Inter',sans-serif;color:rgba(255,255,255,.78);margin-top:.2rem}
 .nimage{height:155px;overflow:hidden;background:var(--lavender)}
 .nimage img{display:block;width:100%;height:100%;object-fit:cover}
-.nimage-placeholder{display:flex;align-items:center;justify-content:center;color:#fff;font:800 .85rem 'Inter',sans-serif;letter-spacing:.1em;text-transform:uppercase}
-.nsource{font:800 .68rem 'Inter',sans-serif;color:var(--coral);letter-spacing:.08em;text-transform:uppercase;margin-bottom:.45rem}
 .ncard .nhead{display:none}
 .archive-empty{padding:2.2rem 1.5rem;text-align:center;background:#fff;border:1px solid var(--lavender);border-radius:18px;box-shadow:0 6px 20px rgba(47,48,32,.05);margin:.8rem 0 1rem}
 .archive-empty-icon{font-size:2.2rem;margin-bottom:.45rem}
@@ -1880,7 +1876,7 @@ t_home, t_trend, t_arch, t_search, t_verify, t_dev = st.tabs(
 )
 
 with t_home:
-    st.markdown(f'<div class="sec">Today’s News</div><div class="kk">{today.strftime("%d %B %Y")} · refreshes through the day</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="sec">Today’s News</div><div class="kk">{today.strftime("%d %B %Y")} · refreshes every 15 minutes</div>', unsafe_allow_html=True)
     items = home_news
     if items:
         st.markdown(cards_html(items[:8]), unsafe_allow_html=True)
@@ -1888,7 +1884,7 @@ with t_home:
         st.info("Couldn't load today's news right now. Please refresh in a minute.")
 
 with t_trend:
-    st.markdown('<div class="sec">Trending</div><div class="kk">Top stories from the past few months</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sec">Trending</div><div class="kk">Top stories from the past week</div>', unsafe_allow_html=True)
     items = trending_news()
     if items:
         st.markdown(cards_html(items), unsafe_allow_html=True)
@@ -2086,6 +2082,7 @@ with t_dev:
         '<div class="reason2">Built with Gemini AI, live news search and Streamlit.</div>'
         f'<a class="soc" href="{INSTAGRAM_URL}" target="_blank" rel="noopener">Instagram</a>'
         f'<a class="soc" href="{FACEBOOK_URL}" target="_blank" rel="noopener">Facebook</a>'
+        f'<a class="soc" href="{LINKEDIN_URL}" target="_blank" rel="noopener">LinkedIn</a>'
         f'<div class="credit-panel"><div class="credit-label">CREDITS · SPECIAL THANKS</div>'
         f'<div class="credit-name">{esc(CREDIT_NAME)}</div>'
         f'<div class="credit-note">{esc(CREDIT_NOTE)}</div></div></div>',
