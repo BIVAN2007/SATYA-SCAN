@@ -729,7 +729,8 @@ CREDIT_NAME = "ATRY ACHARYA"      # replace with the person you want to credit
 CREDIT_NOTE = "With appreciation for the support and contribution."
 INSTAGRAM_URL = "https://www.instagram.com/_._bivan_._/"
 FACEBOOK_URL = "https://www.facebook.com/share/1CYzGAKfse/"
-LINKEDIN_URL = "https://www.linkedin.com/in/bivan-kolay-87623a404"  # <-- put your real LinkedIn link here
+LINKEDIN_URL = "https://www.linkedin.com/in/YOUR-PROFILE/"   # <-- put your real LinkedIn link here
+CONTACT_EMAIL = "boovan0307@gmail.com"   # <-- put your real contact email here
 IST = timezone(timedelta(hours=5, minutes=30))
 esc = html.escape
 
@@ -1871,6 +1872,66 @@ def check_tab():
                         st.error(f"Screenshot verification failed: {type(e).__name__}: {e}")
 
 
+def privacy_terms_tab():
+    st.markdown('<div class="sec">Privacy &amp; Terms</div><div class="kk">Last updated: December 2026</div>',
+                unsafe_allow_html=True)
+    st.markdown(f"""
+### Privacy Policy
+
+**What you give us.** When you use *Verify News* you may type or paste text, paste an
+article link, upload a screenshot, or record your voice. This is used only to check the news
+for you.
+
+**Who processes it.** To do the check, your text, screenshot or recording is sent to
+Google's Gemini AI service. Search words taken from your text are sent to Google News and,
+if enabled, the Google Fact Check service. These services have their own privacy policies.
+The *Search* tab sends your search words to the same services.
+
+**What we store.** SATYA SCAN does not have user accounts and does not save the text,
+screenshots, links or recordings you submit. The Archive stores only stories that the
+founder adds by hand. Our hosting provider may keep ordinary technical logs, such as
+visit times, as part of running the website.
+
+**Cookies.** The app uses only the basic session data that the Streamlit platform needs to
+work. We do not run advertising trackers.
+
+**Please do not submit** passwords, bank details, ID numbers or other private information
+about yourself or others.
+
+**Links to other sites.** News cards open the publisher's own website. We are not
+responsible for the content or privacy practices of other sites.
+
+### Terms of Use
+
+**Information only.** SATYA SCAN is a free tool that gives an automated opinion on whether a
+news story looks real or fake. **AI can be wrong.** A result is not proof, not legal,
+medical or financial advice, and not a replacement for your own judgement. Always read the
+sources before you share anything.
+
+**New or local stories.** Very new or very local stories may not yet be covered by the news
+sources we search, so the result may be "Unverified".
+
+**News and photos.** Headlines and photos shown on the Home and Trending tabs come from
+publishers' public news feeds. They belong to their owners, and each card links to the
+original article.
+
+**Acceptable use.** Do not use the service to harass anyone, to break the law, to overload
+or attack the website, or to try to reach the admin area or other private data.
+
+**No guarantee.** The service is provided "as is", without promises that it will always be
+available or free of errors. To the extent allowed by law, we are not responsible for loss
+caused by relying on a result.
+
+**Changes.** We may update these terms and this policy. The date above shows the latest
+version. Continued use means you accept the changes.
+
+### Contact
+
+To report a mistake, a copyright concern, or to ask about your data, write to
+**{CONTACT_EMAIL}**.
+""")
+
+
 st.markdown(STYLE, unsafe_allow_html=True)
 today = datetime.now(IST)
 st.markdown(
@@ -1911,8 +1972,8 @@ with st.spinner("Loading the latest top stories..."):
     top_items, todays_items, trending_items = news_sections()
 st.markdown(featured_carousel_html(top_items), unsafe_allow_html=True)
 
-t_home, t_trend, t_arch, t_search, t_verify, t_dev = st.tabs(
-    ["Home", "Trending", "Archive", "Search", "Verify News", "Developer"]
+t_home, t_trend, t_arch, t_search, t_verify, t_dev, t_priv = st.tabs(
+    ["Home", "Trending", "Archive", "Search", "Verify News", "Developer", "Privacy & Terms"]
 )
 
 with t_home:
@@ -2128,6 +2189,9 @@ with t_dev:
         f'<div class="credit-note">{esc(CREDIT_NOTE)}</div></div></div>',
         unsafe_allow_html=True,
     )
+
+with t_priv:
+    privacy_terms_tab()
 
 st.markdown(
     f'<div class="note">© {today.year} {esc(SITE_NAME)} · AI can be incorrect or make mistakes. Read the sources before sharing.</div>',
