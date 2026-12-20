@@ -26,8 +26,7 @@ from PIL import Image
 from google import genai
 from google.genai import types
 
-st.set_page_config(page_title="SATYA SCAN", page_icon="assets/SATYASCAN.png", layout="centered")
-
+st.set_page_config(page_title="SATYA SCAN - Fake News Checker", page_icon="assets/SATYASCAN.png", layout="centered")
 
 # ---------------------------------------------------------------
 # SETTINGS AND KEYS
